@@ -1,49 +1,49 @@
+import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom'
+import { Toaster } from 'sonner'
+import { AuthProvider, useAuth } from './context/AuthContext'
+import { ThemeProvider } from './context/ThemeContext'
+import { AppLayout } from './layouts/AppLayout'
+import { SignIn } from './pages/SignIn'
+import { Dashboard } from './pages/Dashboard'
+import { ImportBackup } from './pages/ImportBackup'
+import { PrivateOverview } from './pages/PrivateOverview'
+import { NotFound } from './pages/NotFound'
 
-import { useEffect, useState } from 'react'
+function OwnerRoute({ children }) {
+  const { isOwner, loading } = useAuth()
+  if (loading) return <div className="skeleton" />
+  if (!isOwner) return <NotFound />
+  return children
+}
 
-function App() {
-  const [status, setStatus] = useState('Initializing Supabase...')
-  const [balances, setBalances] = useState([])
-
-  useEffect(() => {
-    async function testConnection() {
-      try {
-        const { supabase } = await import('./lib/supabaseClient')
-
-        setStatus('Supabase initialized. Fetching balances...')
-
-        const { data, error } = await supabase
-          .from('balance_accounts')
-          .select('*')
-          .order('account_type')
-
-        if (error) {
-          setStatus(`Database error: ${error.message}`)
-          return
-        }
-
-        setBalances(data || [])
-        setStatus('Supabase connected successfully!')
-      } catch (error) {
-        setStatus(`Initialization error: ${error.message}`)
-      }
-    }
-
-    testConnection()
-  }, [])
-
+function GuardedApp() {
+  const { loading, isAuthorized } = useAuth()
+  if (loading) {
+    return <div className="auth-page"><div className="skeleton" style={{ width: 360, height: 180 }} /></div>
+  }
+  if (!isAuthorized) return <SignIn />
   return (
-    <div style={{ padding: '30px', fontFamily: 'Arial', color: '#222' }}>
-      <h1>House Construction Tracker</h1>
-      <h3>{status}</h3>
-
-      {balances.map((item) => (
-        <p key={item.id}>
-          {item.account_type}: ₹{item.current_balance}
-        </p>
-      ))}
-    </div>
+    <Routes>
+      <Route element={<AppLayout />}>
+        <Route path="/" element={<Dashboard />} />
+        <Route path="/import-backup" element={<OwnerRoute><ImportBackup /></OwnerRoute>} />
+        <Route path="/private-overview" element={<OwnerRoute><PrivateOverview /></OwnerRoute>} />
+        <Route path="*" element={<NotFound />} />
+      </Route>
+      <Route path="/signin" element={<Navigate to="/" replace />} />
+    </Routes>
   )
 }
 
-export default App
+export default function App() {
+  return (
+    <ThemeProvider>
+      <AuthProvider>
+        <BrowserRouter>
+          <Toaster richColors position="top-right" />
+          <GuardedApp />
+        </BrowserRouter>
+      </AuthProvider>
+    </ThemeProvider>
+  )
+}
