@@ -1,32 +1,39 @@
 
 import { useEffect, useState } from 'react'
-import { supabase } from './lib/supabaseClient'
 
 function App() {
-  const [status, setStatus] = useState('Checking connection...')
+  const [status, setStatus] = useState('Initializing Supabase...')
   const [balances, setBalances] = useState([])
 
   useEffect(() => {
     async function testConnection() {
-      const { data, error } = await supabase
-        .from('balance_accounts')
-        .select('*')
-        .order('account_type')
+      try {
+        const { supabase } = await import('./lib/supabaseClient')
 
-      if (error) {
-        setStatus(`Connection failed: ${error.message}`)
-        return
+        setStatus('Supabase initialized. Fetching balances...')
+
+        const { data, error } = await supabase
+          .from('balance_accounts')
+          .select('*')
+          .order('account_type')
+
+        if (error) {
+          setStatus(`Database error: ${error.message}`)
+          return
+        }
+
+        setBalances(data || [])
+        setStatus('Supabase connected successfully!')
+      } catch (error) {
+        setStatus(`Initialization error: ${error.message}`)
       }
-
-      setBalances(data || [])
-      setStatus('Supabase connected successfully!')
     }
 
     testConnection()
   }, [])
 
   return (
-    <div style={{ padding: '30px', fontFamily: 'Arial' }}>
+    <div style={{ padding: '30px', fontFamily: 'Arial', color: '#222' }}>
       <h1>House Construction Tracker</h1>
       <h3>{status}</h3>
 
