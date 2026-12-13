@@ -244,9 +244,9 @@ BEGIN
   );
 
   IF p_account_type = 'Hand' THEN
-    PERFORM public.apply_private_delta('amount_in_hand', p_delta, p_change_date, p_note);
+    PERFORM public.apply_private_delta('amount_in_hand', p_delta, p_change_date, coalesce(nullif(trim(p_note), ''), p_title));
   ELSE
-    PERFORM public.apply_private_delta('amount_in_bank', p_delta, p_change_date, p_note);
+    PERFORM public.apply_private_delta('amount_in_bank', p_delta, p_change_date, coalesce(nullif(trim(p_note), ''), p_title));
   END IF;
 
   RETURN v_new;
@@ -357,6 +357,9 @@ BEGIN
   v_amount := round(p_amount, 2);
   IF v_amount IS NULL OR v_amount <= 0 THEN
     RAISE EXCEPTION 'amount must be positive';
+  END IF;
+  IF p_date IS NULL THEN
+    RAISE EXCEPTION 'date is required';
   END IF;
 
   SELECT current_balance INTO v_hand
@@ -476,18 +479,6 @@ BEGIN
     RAISE EXCEPTION 'invalid payment type';
   END IF;
 
-  -- Reverse previous payment effect
-  IF v_old.payment_type IN ('Hand', 'Account') THEN
-    v_type := CASE
-      WHEN v_old.payment_type IS DISTINCT FROM p_payment_type THEN 'Payment type assigned'
-      ELSE 'Expense edited'
-    END;
-    PERFORM public.apply_dashboard_delta(
-      v_old.payment_type, v_old.amount, v_type, p_date,
-      v_type, trim(p_name), p_id, NULL
-    );
-  END IF;
-
   UPDATE public.expenses
   SET expense_date = p_date,
       name = trim(p_name),
@@ -497,15 +488,30 @@ BEGIN
       updated_at = now()
   WHERE id = p_id;
 
-  IF p_payment_type IN ('Hand', 'Account') THEN
+  IF v_old.payment_type = p_payment_type AND p_payment_type IN ('Hand', 'Account') THEN
+    IF v_old.amount <> v_amount THEN
+      PERFORM public.apply_dashboard_delta(
+        p_payment_type, round(v_old.amount - v_amount, 2), 'Expense edited', p_date,
+        'Expense edited', trim(p_name), p_id, NULL
+      );
+    END IF;
+  ELSE
     v_type := CASE
-      WHEN v_old.payment_type IS DISTINCT FROM p_payment_type THEN 'Payment type assigned'
+      WHEN v_old.payment_type = 'Not set' OR p_payment_type = 'Not set' THEN 'Payment type assigned'
       ELSE 'Expense edited'
     END;
-    PERFORM public.apply_dashboard_delta(
-      p_payment_type, -v_amount, v_type, p_date,
-      v_type, trim(p_name), p_id, NULL
-    );
+    IF v_old.payment_type IN ('Hand', 'Account') THEN
+      PERFORM public.apply_dashboard_delta(
+        v_old.payment_type, v_old.amount, v_type, p_date,
+        v_type, trim(p_name), p_id, NULL
+      );
+    END IF;
+    IF p_payment_type IN ('Hand', 'Account') THEN
+      PERFORM public.apply_dashboard_delta(
+        p_payment_type, -v_amount, v_type, p_date,
+        v_type, trim(p_name), p_id, NULL
+      );
+    END IF;
   END IF;
 END;
 $$;
@@ -625,7 +631,7 @@ BEGIN
   END IF;
 
   IF p_mode = 'replace_everything' THEN
-    DELETE FROM public.expenses;
+    DELETE FROM public.expenses WHERE id IS NOT NULL;
   END IF;
 
   INSERT INTO public.import_history (
@@ -637,9 +643,13 @@ BEGIN
   FOR v_row IN SELECT * FROM jsonb_array_elements(coalesce(p_expenses, '[]'::jsonb))
   LOOP
     v_total_records := v_total_records + 1;
+    IF coalesce((v_row ->> 'needs_review')::boolean, false) OR nullif(trim(coalesce(v_row ->> 'date', '')), '') IS NULL THEN
+      v_review := v_review + 1;
+    END IF;
+
     BEGIN
       v_name := trim(v_row ->> 'name');
-      v_desc := v_row ->> 'description';
+      v_desc := trim(coalesce(v_row ->> 'description', ''));
       v_pay := coalesce(nullif(trim(v_row ->> 'payment_type'), ''), 'Not set');
       IF v_pay NOT IN ('Hand', 'Account', 'Not set') THEN
         RAISE EXCEPTION 'bad payment';
@@ -654,26 +664,17 @@ BEGIN
       CONTINUE;
     END;
 
-    IF coalesce((v_row ->> 'needs_review')::boolean, false) OR (v_row ->> 'date') IS NULL THEN
-      v_review := v_review + 1;
-    END IF;
-
     v_fp := public.expense_fingerprint(v_date, v_name, v_amount, v_pay, v_desc);
 
-    IF p_mode = 'add_missing_only' AND EXISTS (
+    IF EXISTS (
       SELECT 1 FROM public.expenses WHERE source_fingerprint = v_fp
-    ) THEN
-      v_skipped := v_skipped + 1;
-      CONTINUE;
-    END IF;
-
-    IF p_mode = 'add_missing_only' AND EXISTS (
+    ) OR EXISTS (
       SELECT 1 FROM public.expenses
       WHERE expense_date = v_date
-        AND name = v_name
+        AND trim(name) = v_name
         AND amount = v_amount
         AND payment_type = v_pay
-        AND coalesce(description, '') = coalesce(v_desc, '')
+        AND trim(coalesce(description, '')) = v_desc
     ) THEN
       v_skipped := v_skipped + 1;
       CONTINUE;
@@ -767,13 +768,13 @@ BEGIN
     RAISE EXCEPTION 'invalid backup format';
   END IF;
 
-  DELETE FROM public.balance_history;
-  DELETE FROM public.expenses;
-  DELETE FROM public.loan_withdrawals;
-  DELETE FROM public.private_change_history;
-  DELETE FROM public.private_financial_values;
-  DELETE FROM public.import_history;
-  DELETE FROM public.app_settings;
+  DELETE FROM public.balance_history WHERE id IS NOT NULL;
+  DELETE FROM public.expenses WHERE id IS NOT NULL;
+  DELETE FROM public.loan_withdrawals WHERE id IS NOT NULL;
+  DELETE FROM public.private_change_history WHERE id IS NOT NULL;
+  DELETE FROM public.private_financial_values WHERE id IS NOT NULL;
+  DELETE FROM public.import_history WHERE id IS NOT NULL;
+  DELETE FROM public.app_settings WHERE id IS NOT NULL;
 
   INSERT INTO public.import_history
   SELECT * FROM jsonb_populate_recordset(NULL::public.import_history, coalesce(p_backup -> 'import_history', '[]'::jsonb));
@@ -787,8 +788,15 @@ BEGIN
   FROM jsonb_array_elements(coalesce(p_backup -> 'balance_accounts', '[]'::jsonb)) AS x
   WHERE b.account_type = x ->> 'account_type';
 
-  INSERT INTO public.balance_history
-  SELECT * FROM jsonb_populate_recordset(NULL::public.balance_history, coalesce(p_backup -> 'balance_history', '[]'::jsonb));
+  INSERT INTO public.balance_history (
+    id, account_type, change_type, amount, balance_after, title, note,
+    related_expense_id, transfer_group_id, created_by, created_at, change_date
+  )
+  SELECT
+    id, account_type, change_type, amount, balance_after, title, note,
+    related_expense_id, transfer_group_id, created_by, created_at,
+    coalesce(change_date, (created_at AT TIME ZONE 'Asia/Kolkata')::date, CURRENT_DATE)
+  FROM jsonb_populate_recordset(NULL::public.balance_history, coalesce(p_backup -> 'balance_history', '[]'::jsonb));
 
   INSERT INTO public.private_financial_values
   SELECT * FROM jsonb_populate_recordset(NULL::public.private_financial_values, coalesce(p_backup -> 'private_financial_values', '[]'::jsonb));
@@ -928,6 +936,9 @@ BEGIN
   IF p_date IS NULL THEN
     RAISE EXCEPTION 'date is required';
   END IF;
+  IF p_date IS NULL THEN
+    RAISE EXCEPTION 'date is required';
+  END IF;
   IF NOT public.private_field_configured('loan_amount_in_fd') THEN
     RAISE EXCEPTION 'configure Loan Amount in FD first';
   END IF;
@@ -985,6 +996,9 @@ BEGIN
   v_amount := round(p_amount, 2);
   IF v_amount IS NULL OR v_amount <= 0 THEN
     RAISE EXCEPTION 'amount must be positive';
+  END IF;
+  IF p_date IS NULL THEN
+    RAISE EXCEPTION 'date is required';
   END IF;
 
   SELECT amount INTO v_prev

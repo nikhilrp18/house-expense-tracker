@@ -1,3 +1,5 @@
+import { PRIVATE_FIELD_LABELS } from './constants.js'
+
 export function formatINR(value) {
   const n = Number(value)
   if (!Number.isFinite(n)) return '₹0.00'
@@ -7,6 +9,22 @@ export function formatINR(value) {
     minimumFractionDigits: 2,
     maximumFractionDigits: 2,
   }).format(n)
+}
+
+// jsPDF's standard Helvetica font lacks the Unicode rupee glyph (₹), so PDFs use "Rs."
+export function formatINRForPdf(value) {
+  const n = Number(value)
+  if (!Number.isFinite(n)) return 'Rs. 0.00'
+  const sign = n < 0 ? '-' : ''
+  const formatted = new Intl.NumberFormat('en-IN', {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  }).format(Math.abs(n))
+  return `${sign}Rs. ${formatted}`
+}
+
+export function formatPrivateFieldLabel(key) {
+  return PRIVATE_FIELD_LABELS[key] || key
 }
 
 export function formatDate(value) {

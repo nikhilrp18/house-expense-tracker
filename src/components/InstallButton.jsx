@@ -1,15 +1,17 @@
 import { useEffect, useState } from 'react'
 
+function isStandaloneMode() {
+  if (typeof window === 'undefined') return false
+  return window.matchMedia('(display-mode: standalone)').matches
+    || Boolean(window.navigator.standalone)
+}
+
 export function InstallButton() {
   const [promptEvent, setPromptEvent] = useState(null)
-  const [installed, setInstalled] = useState(false)
+  const [installed, setInstalled] = useState(isStandaloneMode)
   const [iosHint, setIosHint] = useState(false)
 
   useEffect(() => {
-    const standalone = window.matchMedia('(display-mode: standalone)').matches
-      || window.navigator.standalone
-    if (standalone) setInstalled(true)
-
     function onPrompt(e) {
       e.preventDefault()
       setPromptEvent(e)
@@ -35,7 +37,7 @@ export function InstallButton() {
       setPromptEvent(null)
       return
     }
-    setIosHint(true)
+    setIosHint((prev) => !prev)
   }
 
   return (
@@ -45,7 +47,7 @@ export function InstallButton() {
       </button>
       {iosHint && (
         <span className="helper-chip">
-          On iPhone: Share → Add to Home Screen
+          On mobile/desktop: use Browser Menu → Add to Home Screen / Install app
         </span>
       )}
     </>

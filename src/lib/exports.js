@@ -1,27 +1,28 @@
-import { jsPDF } from 'jspdf'
-import autoTable from 'jspdf-autotable'
-import ExcelJS from 'exceljs'
-import { downloadBlob, formatDate, formatINR } from './format'
+import { downloadBlob, formatDate, formatINRForPdf, formatPrivateFieldLabel } from './format.js'
 
 function money(n) {
   return Number(n || 0)
 }
 
-export async function downloadExpensesPdf({
-  title,
-  expenses,
-  totals,
-  filename,
-}) {
+async function loadPdfTools() {
+  const [{ jsPDF }, { default: autoTable }] = await Promise.all([
+    import('jspdf'),
+    import('jspdf-autotable'),
+  ])
+  return { jsPDF, autoTable }
+}
+
+export async function buildExpensesPdfDoc({ title, expenses, totals }) {
+  const { jsPDF, autoTable } = await loadPdfTools()
   const doc = new jsPDF({ orientation: 'landscape', unit: 'pt', format: 'a4' })
   doc.setFontSize(16)
   doc.text(title || 'Construction Expenses', 40, 36)
   doc.setFontSize(10)
   const summary = [
-    ['Total Construction Expense', formatINR(totals.total_expenses)],
-    ['Total Balance in Hand', formatINR(totals.hand)],
-    ['Total Balance in Account', formatINR(totals.account)],
-    ['Actual Total Balance', formatINR(totals.actual)],
+    ['Total Construction Expense', formatINRForPdf(totals?.total_expenses)],
+    ['Total Balance in Hand', formatINRForPdf(totals?.hand)],
+    ['Total Balance in Account', formatINRForPdf(totals?.account)],
+    ['Actual Total Balance', formatINRForPdf(totals?.actual)],
   ]
   autoTable(doc, {
     startY: 48,
@@ -37,17 +38,28 @@ export async function downloadExpensesPdf({
       i + 1,
       formatDate(e.expense_date),
       e.name,
-      formatINR(e.amount),
+      formatINRForPdf(e.amount),
       e.payment_type,
       e.description || '',
     ]),
     styles: { fontSize: 8, cellPadding: 4 },
     headStyles: { fillColor: [30, 64, 88] },
   })
+  return doc
+}
+
+export async function downloadExpensesPdf({
+  title,
+  expenses,
+  totals,
+  filename,
+}) {
+  const doc = await buildExpensesPdfDoc({ title, expenses, totals })
   doc.save(filename || 'construction-expenses.pdf')
 }
 
-export async function downloadExpensesExcel({ expenses, filename }) {
+export async function buildExpensesExcelBuffer({ expenses }) {
+  const { default: ExcelJS } = await import('exceljs')
   const wb = new ExcelJS.Workbook()
   const sheet = wb.addWorksheet('Expenses')
   sheet.columns = [
@@ -70,7 +82,11 @@ export async function downloadExpensesExcel({ expenses, filename }) {
     row.getCell('date').numFmt = 'dd-mm-yyyy'
     row.getCell('amount').numFmt = '#,##0.00'
   })
-  const buf = await wb.xlsx.writeBuffer()
+  return wb.xlsx.writeBuffer()
+}
+
+export async function downloadExpensesExcel({ expenses, filename }) {
+  const buf = await buildExpensesExcelBuffer({ expenses })
   downloadBlob(
     new Blob([buf], {
       type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
@@ -79,7 +95,8 @@ export async function downloadExpensesExcel({ expenses, filename }) {
   )
 }
 
-export async function downloadPrivatePdf({ overview, filename }) {
+export async function buildPrivatePdfDoc({ overview }) {
+  const { jsPDF, autoTable } = await loadPdfTools()
   const doc = new jsPDF({ unit: 'pt', format: 'a4' })
   doc.setFontSize(16)
   doc.text('Private Financial Overview', 40, 40)
@@ -87,55 +104,78 @@ export async function downloadPrivatePdf({ overview, filename }) {
     startY: 56,
     head: [['Card', 'Amount']],
     body: [
-      ['Total Loan Credited', formatINR(overview.loan)],
-      ['Total FD', formatINR(overview.totalFd)],
-      ['My Amount in FD', formatINR(overview.myFd)],
-      ['Loan Amount in FD', formatINR(overview.loanFd)],
-      ['Total Expenses', formatINR(overview.totalExpenses)],
-      ['Amount in Hand', formatINR(overview.hand)],
-      ['Amount in Bank', formatINR(overview.bank)],
-      ['Total Bank Balance + Hand Balance', formatINR(overview.bankPlusHand)],
+      ['Total Loan Credited', formatINRForPdf(overview.loan)],
+      ['Total FD', formatINRForPdf(overview.totalFd)],
+      ['My Amount in FD', formatINRForPdf(overview.myFd)],
+      ['Loan Amount in FD', formatINRForPdf(overview.loanFd)],
+      ['Total Expenses', formatINRForPdf(overview.totalExpenses)],
+      ['Amount in Hand', formatINRForPdf(overview.hand)],
+      ['Amount in Bank', formatINRForPdf(overview.bank)],
+      ['Total Bank Balance + Hand Balance', formatINRForPdf(overview.bankPlusHand)],
     ],
     headStyles: { fillColor: [30, 64, 88] },
   })
+  const afterCardsY = doc.lastAutoTable.finalY + 18
+  doc.setFontSize(12)
+  doc.text('Loan Withdrawals from FD', 40, afterCardsY)
   autoTable(doc, {
-    startY: doc.lastAutoTable.finalY + 16,
+    startY: afterCardsY + 8,
     head: [['#', 'Date', 'Amount', 'Note']],
-    body: (overview.withdrawals || []).map((w, i) => [
-      i + 1,
-      formatDate(w.withdrawal_date),
-      formatINR(w.amount),
-      w.note || '',
-    ]),
+    body: (overview.withdrawals || []).length
+      ? overview.withdrawals.map((w, i) => [
+        i + 1,
+        formatDate(w.withdrawal_date),
+        formatINRForPdf(w.amount),
+        w.note || '',
+      ])
+      : [['—', 'No withdrawals recorded', '—', '']],
+    headStyles: { fillColor: [30, 64, 88] },
   })
+  const afterWdY = doc.lastAutoTable.finalY + 18
+  doc.setFontSize(12)
+  doc.text('Private Change History', 40, afterWdY)
   autoTable(doc, {
-    startY: doc.lastAutoTable.finalY + 16,
+    startY: afterWdY + 8,
     head: [['Date', 'Field', 'Previous', 'New', 'Note']],
-    body: (overview.history || []).map((h) => [
-      formatDate(h.change_date),
-      h.field_key,
-      formatINR(h.previous_value),
-      formatINR(h.new_value),
-      h.note || '',
-    ]),
+    body: (overview.history || []).length
+      ? overview.history.map((h) => [
+        formatDate(h.change_date),
+        formatPrivateFieldLabel(h.field_key),
+        h.previous_value == null ? '—' : formatINRForPdf(h.previous_value),
+        formatINRForPdf(h.new_value),
+        h.note || '',
+      ])
+      : [['—', 'No private changes recorded', '—', '—', '']],
     styles: { fontSize: 8 },
+    headStyles: { fillColor: [30, 64, 88] },
   })
+  return doc
+}
+
+export async function downloadPrivatePdf({ overview, filename }) {
+  const doc = await buildPrivatePdfDoc({ overview })
   doc.save(filename || 'private-overview.pdf')
 }
 
-export async function downloadSummaryPdf({ totals, filename }) {
+export async function buildSummaryPdfDoc({ totals }) {
+  const { jsPDF, autoTable } = await loadPdfTools()
   const doc = new jsPDF({ unit: 'pt', format: 'a4' })
   doc.setFontSize(16)
   doc.text('Financial Summary', 40, 40)
   autoTable(doc, {
     startY: 56,
     body: [
-      ['Total Construction Expense', formatINR(totals.total_expenses)],
-      ['Total Balance in Hand', formatINR(totals.hand)],
-      ['Total Balance in Account', formatINR(totals.account)],
-      ['Actual Total Balance', formatINR(totals.actual)],
+      ['Total Construction Expense', formatINRForPdf(totals?.total_expenses)],
+      ['Total Balance in Hand', formatINRForPdf(totals?.hand)],
+      ['Total Balance in Account', formatINRForPdf(totals?.account)],
+      ['Actual Total Balance', formatINRForPdf(totals?.actual)],
     ],
     columnStyles: { 0: { fontStyle: 'bold' } },
   })
+  return doc
+}
+
+export async function downloadSummaryPdf({ totals, filename }) {
+  const doc = await buildSummaryPdfDoc({ totals })
   doc.save(filename || 'financial-summary.pdf')
 }

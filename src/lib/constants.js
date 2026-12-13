@@ -13,4 +13,12 @@ export const PRIVATE_FIELDS = [
   { key: 'bank_plus_hand', label: 'Total Bank Balance + Hand Balance', editable: false, computed: true },
 ]
 
+export const PRIVATE_FIELD_LABELS = Object.fromEntries(
+  PRIVATE_FIELDS.map((f) => [f.key, f.label]),
+)
+
+export const EDITABLE_PRIVATE_KEYS = PRIVATE_FIELDS
+  .filter((f) => f.editable)
+  .map((f) => f.key)
+
 export const PAGE_SIZE = 15
